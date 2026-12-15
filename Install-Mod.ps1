@@ -170,11 +170,11 @@ if ($dotnetExe -and $cscDll -and (Test-Path -LiteralPath $csPath)) {
 }
 
 Write-Host "[2/3] 正在部署 EinsteinFreePickMod.dll 到游戏目录..." -ForegroundColor Yellow
+$dllExistedBefore = Test-Path -LiteralPath $outDllPath
 Copy-Item -LiteralPath $localDllPath -Destination $outDllPath -Force
 Write-Host "  -> 已部署: $outDllPath" -ForegroundColor Green
 
 Write-Host "[3/3] 正在备份原版配置并注册 Unity 启动入口..." -ForegroundColor Yellow
-[System.Reflection.Assembly]::LoadFrom((Join-Path $managedDir "Newtonsoft.Json.dll")) | Out-Null
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $saPath = Join-Path $dataDir "ScriptingAssemblies.json"
@@ -182,60 +182,77 @@ $saBakPath = Join-Path $dataDir "ScriptingAssemblies.json.vanilla.bak"
 $riPath = Join-Path $dataDir "RuntimeInitializeOnLoads.json"
 $riBakPath = Join-Path $dataDir "RuntimeInitializeOnLoads.json.vanilla.bak"
 
-if (-not (Test-Path -LiteralPath $saBakPath)) {
-    Copy-Item -LiteralPath $saPath -Destination $saBakPath -Force
-    Write-Host "  -> 已创建原版备份: ScriptingAssemblies.json.vanilla.bak" -ForegroundColor DarkGray
-}
-if (-not (Test-Path -LiteralPath $riBakPath)) {
-    Copy-Item -LiteralPath $riPath -Destination $riBakPath -Force
-    Write-Host "  -> 已创建原版备份: RuntimeInitializeOnLoads.json.vanilla.bak" -ForegroundColor DarkGray
-}
+try {
+    if (-not (Test-Path -LiteralPath $saBakPath)) {
+        Copy-Item -LiteralPath $saPath -Destination $saBakPath -Force
+        Write-Host "  -> 已创建原版备份: ScriptingAssemblies.json.vanilla.bak" -ForegroundColor DarkGray
+    }
+    if (-not (Test-Path -LiteralPath $riBakPath)) {
+        Copy-Item -LiteralPath $riPath -Destination $riBakPath -Force
+        Write-Host "  -> 已创建原版备份: RuntimeInitializeOnLoads.json.vanilla.bak" -ForegroundColor DarkGray
+    }
 
-# 更新 ScriptingAssemblies.json (无 BOM UTF-8 紧凑 JSON)
-$saRaw = [System.IO.File]::ReadAllText($saPath, $utf8NoBom)
-$saJObj = [Newtonsoft.Json.Linq.JObject]::Parse($saRaw)
-$namesArr = [Newtonsoft.Json.Linq.JArray]$saJObj["names"]
-$typesArr = [Newtonsoft.Json.Linq.JArray]$saJObj["types"]
+    # 更新 ScriptingAssemblies.json (使用 PowerShell 原生 JSON 解析，零外部 DLL 依赖，无 BOM UTF-8 紧凑格式)
+    $saRaw = [System.IO.File]::ReadAllText($saPath, $utf8NoBom)
+    $saObj = $saRaw | ConvertFrom-Json
+    $namesList = New-Object System.Collections.Generic.List[string]
+    $typesList = New-Object System.Collections.Generic.List[int]
+    foreach ($n in $saObj.names) { $namesList.Add([string]$n) }
+    foreach ($t in $saObj.types) { $typesList.Add([int]$t) }
 
-$alreadyInSa = $false
-foreach ($item in $namesArr) {
-    if ([string]$item -eq $modDllName) {
-        $alreadyInSa = $true
-        break
+    if (-not $namesList.Contains($modDllName)) {
+        $namesList.Add($modDllName)
+        $typesList.Add(16)
+        $saNewObj = [ordered]@{
+            names = $namesList.ToArray()
+            types = $typesList.ToArray()
+        }
+        $saOut = $saNewObj | ConvertTo-Json -Compress -Depth 20
+        [System.IO.File]::WriteAllText($saPath, $saOut, $utf8NoBom)
+        Write-Host "  -> 已注册程序集到 ScriptingAssemblies.json" -ForegroundColor Green
+    } else {
+        Write-Host "  -> ScriptingAssemblies.json 已包含注册项，无需重复添加" -ForegroundColor Green
+    }
+
+    # 更新 RuntimeInitializeOnLoads.json (使用 PowerShell 原生 JSON 解析，无 BOM UTF-8 紧凑格式)
+    $riRaw = [System.IO.File]::ReadAllText($riPath, $utf8NoBom)
+    $riObj = $riRaw | ConvertFrom-Json
+    $rootList = New-Object System.Collections.ArrayList
+    $alreadyInRi = $false
+    foreach ($entry in $riObj.root) {
+        [void]$rootList.Add($entry)
+        if ([string]$entry.assemblyName -eq "EinsteinFreePickMod" -and
+            [string]$entry.className -eq "FreePickBootstrap") {
+            $alreadyInRi = $true
+        }
+    }
+
+    if (-not $alreadyInRi) {
+        $newEntry = [ordered]@{
+            assemblyName = "EinsteinFreePickMod"
+            nameSpace    = "EinsteinFreePickMod"
+            className    = "FreePickBootstrap"
+            methodName   = "Init"
+            loadTypes    = 0
+            isUnityClass = $false
+        }
+        [void]$rootList.Add($newEntry)
+        $riNewObj = [ordered]@{
+            root = $rootList.ToArray()
+        }
+        $riOut = $riNewObj | ConvertTo-Json -Compress -Depth 20
+        [System.IO.File]::WriteAllText($riPath, $riOut, $utf8NoBom)
+        Write-Host "  -> 已注册启动钩子到 RuntimeInitializeOnLoads.json" -ForegroundColor Green
+    } else {
+        Write-Host "  -> RuntimeInitializeOnLoads.json 已包含启动项，无需重复添加" -ForegroundColor Green
     }
 }
-if (-not $alreadyInSa) {
-    $namesArr.Add($modDllName)
-    $typesArr.Add(16)
-    $saOut = $saJObj.ToString([Newtonsoft.Json.Formatting]::None)
-    [System.IO.File]::WriteAllText($saPath, $saOut, $utf8NoBom)
-    Write-Host "  -> 已注册程序集到 ScriptingAssemblies.json" -ForegroundColor Green
-} else {
-    Write-Host "  -> ScriptingAssemblies.json 已包含注册项，无需重复添加" -ForegroundColor Green
-}
-
-# 更新 RuntimeInitializeOnLoads.json (无 BOM UTF-8 紧凑 JSON)
-$riRaw = [System.IO.File]::ReadAllText($riPath, $utf8NoBom)
-$riJObj = [Newtonsoft.Json.Linq.JObject]::Parse($riRaw)
-$rootArr = [Newtonsoft.Json.Linq.JArray]$riJObj["root"]
-
-$alreadyInRi = $false
-foreach ($entry in $rootArr) {
-    if ([string]$entry["assemblyName"] -eq "EinsteinFreePickMod" -and
-        [string]$entry["className"] -eq "FreePickBootstrap") {
-        $alreadyInRi = $true
-        break
+catch {
+    Write-Host "注册启动配置时发生错误，正在回滚本次修改..." -ForegroundColor Red
+    if (-not $dllExistedBefore -and (Test-Path -LiteralPath $outDllPath)) {
+        Remove-Item -LiteralPath $outDllPath -Force -ErrorAction SilentlyContinue
     }
-}
-if (-not $alreadyInRi) {
-    $newEntry = [Newtonsoft.Json.Linq.JObject]::Parse('{"assemblyName":"EinsteinFreePickMod","nameSpace":"EinsteinFreePickMod","className":"FreePickBootstrap","methodName":"Init","loadTypes":0,"isUnityClass":false}')
-    $rootArr.Add($newEntry)
-
-    $riOut = $riJObj.ToString([Newtonsoft.Json.Formatting]::None)
-    [System.IO.File]::WriteAllText($riPath, $riOut, $utf8NoBom)
-    Write-Host "  -> 已注册启动钩子到 RuntimeInitializeOnLoads.json" -ForegroundColor Green
-} else {
-    Write-Host "  -> RuntimeInitializeOnLoads.json 已包含启动项，无需重复添加" -ForegroundColor Green
+    throw
 }
 
 Write-Host ""
