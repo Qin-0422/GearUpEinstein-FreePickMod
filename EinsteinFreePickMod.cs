@@ -502,10 +502,11 @@ namespace EinsteinFreePickMod
         private bool _uiReportedDisplaying;
         private Entity _lastSeenOfferGroup;
         private bool _collapsed;
+        private bool _onlyNativeTraits;
         private int _selectedSlotOrdinal; // 0, 1, 2 among normal offers
         private string _searchText = "";
 
-        private Rect _windowRect = new Rect(20f, 18f, 660f, 445f);
+        private Rect _windowRect = new Rect(22f, 20f, 720f, 495f);
         private Vector2 _heroScroll;
         private Vector2 _traitScroll;
 
@@ -515,24 +516,34 @@ namespace EinsteinFreePickMod
         private readonly HashSet<Entity> _squadHeroPrefabs = new HashSet<Entity>();
         private uint _cachedWorldVersion = uint.MaxValue;
 
-        // Styles
+        // UI Theme Resources
         private Font _cjkFont;
         private bool _stylesReady;
         private Texture2D _winBgTex;
         private Texture2D _panelBgTex;
+        private Texture2D _footerBgTex;
+        private Texture2D _inputBgTex;
         private Texture2D _btnTex;
         private Texture2D _btnHoverTex;
         private Texture2D _btnActiveTex;
         private Texture2D _btnRecruitTex;
+        private Texture2D _btnRecruitHoverTex;
+        private Texture2D _btnGhostTex;
+        private Texture2D _btnGhostHoverTex;
+
         private GUIStyle _windowStyle;
-        private GUIStyle _boxStyle;
-        private GUIStyle _headerLabelStyle;
+        private GUIStyle _panelStyle;
+        private GUIStyle _footerBoxStyle;
+        private GUIStyle _titleLabelStyle;
+        private GUIStyle _sectionTitleStyle;
         private GUIStyle _subLabelStyle;
+        private GUIStyle _summaryLabelStyle;
         private GUIStyle _itemBtnStyle;
         private GUIStyle _itemBtnSelectedStyle;
         private GUIStyle _slotBtnStyle;
         private GUIStyle _slotBtnSelectedStyle;
         private GUIStyle _recruitBtnStyle;
+        private GUIStyle _ghostBtnStyle;
         private GUIStyle _textFieldStyle;
 
         public static FreePickUI EnsureInstance()
@@ -627,7 +638,6 @@ namespace EinsteinFreePickMod
             _traits.Clear();
             _traitToDetIdx.Clear();
 
-            // 1. Deterministic playable heroes
             List<Entity> detHeroes = DeterministicCatalog.GetAllPlayableHeroPrefabs(reader);
             for (int i = 0; i < detHeroes.Count; i++)
             {
@@ -659,7 +669,6 @@ namespace EinsteinFreePickMod
                 _heroes.Add(entry);
             }
 
-            // 2. Deterministic trait families
             List<Entity> detTraits = DeterministicCatalog.GetAllTraitFamilies(reader);
             for (int i = 0; i < detTraits.Count; i++)
             {
@@ -668,7 +677,6 @@ namespace EinsteinFreePickMod
 
                 if (player != Entity.Null)
                 {
-                    // Skip hidden/cut content in UI display (value == 2)
                     var avail = reader.Common_GetContentAvailabilityForPlayer(factionFamily, player, false);
                     if ((int)avail == 2) continue;
                 }
@@ -760,7 +768,7 @@ namespace EinsteinFreePickMod
             return "";
         }
 
-        private static string GetTraitTierLabel(SimWorldReader reader, Entity squad, Entity factionFamily)
+        private static string GetTraitTierRichLabel(SimWorldReader reader, Entity squad, Entity factionFamily)
         {
             try
             {
@@ -770,12 +778,12 @@ namespace EinsteinFreePickMod
                     int idx = (int)evo;
                     switch (idx)
                     {
-                        case 0: return "新 Lv.I";
-                        case 1: return "升→Lv.II";
-                        case 2: return "升→Lv.III";
-                        case 3: return "升→Lv.IV";
-                        case 4: return "升→Lv.V";
-                        default: return "Lv." + (idx + 1);
+                        case 0: return "<color=#7DD3FC>[新 Lv.I]</color>";
+                        case 1: return "<color=#6EE7B7>[升→Lv.II]</color>";
+                        case 2: return "<color=#34D399>[升→Lv.III]</color>";
+                        case 3: return "<color=#FBBF24>[升→Lv.IV]</color>";
+                        case 4: return "<color=#F472B6>[升→Lv.V]</color>";
+                        default: return $"<color=#6EE7B7>[Lv.{idx + 1}]</color>";
                     }
                 }
             }
@@ -808,11 +816,55 @@ namespace EinsteinFreePickMod
             }, false);
         }
 
-        private static Texture2D MakeTex(Color col)
+        /// <summary>
+        /// Generates a crisp 9-sliceable rounded rectangle texture with a 1px border and subtle vertical gradient.
+        /// </summary>
+        private static Texture2D MakeRoundedTex(Color fillTop, Color fillBottom, Color border, int radius = 5)
         {
-            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            const int size = 20;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
             tex.hideFlags = HideFlags.HideAndDontSave;
-            tex.SetPixels(new[] { col, col, col, col });
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.filterMode = FilterMode.Bilinear;
+
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                float t = (float)y / (size - 1);
+                Color fill = Color.Lerp(fillBottom, fillTop, t);
+
+                for (int x = 0; x < size; x++)
+                {
+                    int dx = 0;
+                    int dy = 0;
+                    if (x < radius) dx = radius - x;
+                    else if (x >= size - radius) dx = x - (size - radius - 1);
+                    if (y < radius) dy = radius - y;
+                    else if (y >= size - radius) dy = y - (size - radius - 1);
+
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    Color c;
+                    if (dist > radius + 0.35f)
+                    {
+                        c = new Color(0f, 0f, 0f, 0f);
+                    }
+                    else if (dist > radius - 1.15f || x == 0 || y == 0 || x == size - 1 || y == size - 1)
+                    {
+                        float alpha = dist > radius - 0.35f
+                            ? Mathf.Clamp01(radius + 0.35f - dist) * border.a
+                            : border.a;
+                        c = new Color(border.r, border.g, border.b, alpha);
+                    }
+                    else
+                    {
+                        c = fill;
+                    }
+
+                    pixels[y * size + x] = c;
+                }
+            }
+
+            tex.SetPixels(pixels);
             tex.Apply();
             return tex;
         }
@@ -824,62 +876,145 @@ namespace EinsteinFreePickMod
             _cjkFont = Font.CreateDynamicFontFromOSFont(
                 new[] { "Microsoft YaHei UI", "Microsoft YaHei", "SimHei", "SimSun" }, 14);
 
-            _winBgTex = MakeTex(new Color(0.10f, 0.12f, 0.16f, 0.96f));
-            _panelBgTex = MakeTex(new Color(0.15f, 0.18f, 0.23f, 0.95f));
-            _btnTex = MakeTex(new Color(0.22f, 0.25f, 0.32f, 0.95f));
-            _btnHoverTex = MakeTex(new Color(0.30f, 0.36f, 0.46f, 0.98f));
-            _btnActiveTex = MakeTex(new Color(0.16f, 0.48f, 0.68f, 0.98f));
-            _btnRecruitTex = MakeTex(new Color(0.16f, 0.56f, 0.32f, 0.98f));
+            // Sci-fi Blueprint / Lab Palette
+            _winBgTex = MakeRoundedTex(
+                new Color(0.09f, 0.12f, 0.18f, 0.96f),
+                new Color(0.06f, 0.08f, 0.13f, 0.97f),
+                new Color(0.28f, 0.45f, 0.68f, 0.95f), 6);
+
+            _panelBgTex = MakeRoundedTex(
+                new Color(0.11f, 0.15f, 0.22f, 0.92f),
+                new Color(0.09f, 0.12f, 0.18f, 0.94f),
+                new Color(0.20f, 0.29f, 0.42f, 0.85f), 5);
+
+            _footerBgTex = MakeRoundedTex(
+                new Color(0.10f, 0.15f, 0.21f, 0.95f),
+                new Color(0.08f, 0.11f, 0.17f, 0.95f),
+                new Color(0.24f, 0.39f, 0.56f, 0.85f), 5);
+
+            _inputBgTex = MakeRoundedTex(
+                new Color(0.06f, 0.08f, 0.12f, 0.98f),
+                new Color(0.07f, 0.10f, 0.15f, 0.98f),
+                new Color(0.25f, 0.37f, 0.54f, 0.90f), 4);
+
+            _btnTex = MakeRoundedTex(
+                new Color(0.16f, 0.21f, 0.29f, 0.95f),
+                new Color(0.13f, 0.17f, 0.24f, 0.95f),
+                new Color(0.24f, 0.33f, 0.46f, 0.85f), 4);
+
+            _btnHoverTex = MakeRoundedTex(
+                new Color(0.22f, 0.30f, 0.42f, 0.98f),
+                new Color(0.17f, 0.24f, 0.35f, 0.98f),
+                new Color(0.40f, 0.62f, 0.88f, 0.95f), 4);
+
+            _btnActiveTex = MakeRoundedTex(
+                new Color(0.12f, 0.42f, 0.60f, 0.98f),
+                new Color(0.08f, 0.30f, 0.46f, 0.98f),
+                new Color(0.35f, 0.82f, 0.98f, 1.00f), 4);
+
+            _btnRecruitTex = MakeRoundedTex(
+                new Color(0.12f, 0.54f, 0.34f, 0.98f),
+                new Color(0.08f, 0.40f, 0.25f, 0.98f),
+                new Color(0.28f, 0.85f, 0.56f, 1.00f), 5);
+
+            _btnRecruitHoverTex = MakeRoundedTex(
+                new Color(0.16f, 0.64f, 0.40f, 1.00f),
+                new Color(0.11f, 0.48f, 0.30f, 1.00f),
+                new Color(0.45f, 0.95f, 0.68f, 1.00f), 5);
+
+            _btnGhostTex = MakeRoundedTex(
+                new Color(0.14f, 0.18f, 0.25f, 0.90f),
+                new Color(0.11f, 0.14f, 0.20f, 0.90f),
+                new Color(0.26f, 0.34f, 0.46f, 0.85f), 4);
+
+            _btnGhostHoverTex = MakeRoundedTex(
+                new Color(0.22f, 0.28f, 0.38f, 0.95f),
+                new Color(0.17f, 0.22f, 0.31f, 0.95f),
+                new Color(0.42f, 0.56f, 0.74f, 0.95f), 4);
+
+            var slice6 = new RectOffset(7, 7, 7, 7);
+            var slice5 = new RectOffset(6, 6, 6, 6);
 
             _windowStyle = new GUIStyle(GUI.skin.window)
             {
                 font = _cjkFont,
                 fontSize = 14,
                 fontStyle = FontStyle.Bold,
-                padding = new RectOffset(10, 10, 26, 10)
+                richText = true,
+                border = slice6,
+                padding = new RectOffset(12, 12, 12, 12)
             };
             _windowStyle.normal.background = _winBgTex;
             _windowStyle.onNormal.background = _winBgTex;
-            _windowStyle.normal.textColor = new Color(0.95f, 0.85f, 0.35f);
-            _windowStyle.onNormal.textColor = new Color(0.95f, 0.85f, 0.35f);
+            _windowStyle.normal.textColor = new Color(0.98f, 0.86f, 0.40f);
+            _windowStyle.onNormal.textColor = new Color(0.98f, 0.86f, 0.40f);
 
-            _boxStyle = new GUIStyle(GUI.skin.box)
+            _panelStyle = new GUIStyle(GUI.skin.box)
             {
                 font = _cjkFont,
                 fontSize = 13,
-                padding = new RectOffset(6, 6, 6, 6)
+                border = slice5,
+                padding = new RectOffset(8, 8, 8, 8)
             };
-            _boxStyle.normal.background = _panelBgTex;
-            _boxStyle.normal.textColor = Color.white;
+            _panelStyle.normal.background = _panelBgTex;
+            _panelStyle.normal.textColor = Color.white;
 
-            _headerLabelStyle = new GUIStyle(GUI.skin.label)
+            _footerBoxStyle = new GUIStyle(_panelStyle)
+            {
+                padding = new RectOffset(10, 10, 7, 7)
+            };
+            _footerBoxStyle.normal.background = _footerBgTex;
+
+            _titleLabelStyle = new GUIStyle(GUI.skin.label)
+            {
+                font = _cjkFont,
+                fontSize = 15,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                alignment = TextAnchor.MiddleLeft
+            };
+            _titleLabelStyle.normal.textColor = new Color(0.98f, 0.88f, 0.45f);
+
+            _sectionTitleStyle = new GUIStyle(GUI.skin.label)
             {
                 font = _cjkFont,
                 fontSize = 13,
-                fontStyle = FontStyle.Bold
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                padding = new RectOffset(2, 2, 0, 4)
             };
-            _headerLabelStyle.normal.textColor = new Color(0.85f, 0.92f, 1f);
+            _sectionTitleStyle.normal.textColor = new Color(0.75f, 0.88f, 1.00f);
 
             _subLabelStyle = new GUIStyle(GUI.skin.label)
             {
                 font = _cjkFont,
                 fontSize = 12,
+                richText = true,
+                alignment = TextAnchor.MiddleLeft
+            };
+            _subLabelStyle.normal.textColor = new Color(0.78f, 0.84f, 0.92f);
+
+            _summaryLabelStyle = new GUIStyle(_subLabelStyle)
+            {
+                fontSize = 13,
                 wordWrap = false
             };
-            _subLabelStyle.normal.textColor = new Color(0.82f, 0.86f, 0.92f);
+            _summaryLabelStyle.normal.textColor = new Color(0.92f, 0.95f, 1.00f);
 
             _itemBtnStyle = new GUIStyle(GUI.skin.button)
             {
                 font = _cjkFont,
                 fontSize = 13,
+                richText = true,
+                border = slice5,
                 alignment = TextAnchor.MiddleLeft,
-                padding = new RectOffset(8, 8, 5, 5),
-                margin = new RectOffset(2, 2, 2, 2)
+                padding = new RectOffset(10, 10, 5, 5),
+                margin = new RectOffset(2, 2, 3, 3)
             };
             _itemBtnStyle.normal.background = _btnTex;
             _itemBtnStyle.hover.background = _btnHoverTex;
             _itemBtnStyle.active.background = _btnActiveTex;
-            _itemBtnStyle.normal.textColor = new Color(0.93f, 0.95f, 0.98f);
+            _itemBtnStyle.normal.textColor = new Color(0.92f, 0.95f, 0.99f);
             _itemBtnStyle.hover.textColor = Color.white;
             _itemBtnStyle.active.textColor = Color.white;
 
@@ -889,32 +1024,50 @@ namespace EinsteinFreePickMod
             };
             _itemBtnSelectedStyle.normal.background = _btnActiveTex;
             _itemBtnSelectedStyle.hover.background = _btnActiveTex;
-            _itemBtnSelectedStyle.normal.textColor = new Color(1f, 0.96f, 0.65f);
+            _itemBtnSelectedStyle.normal.textColor = new Color(1.00f, 0.95f, 0.62f);
 
             _slotBtnStyle = new GUIStyle(_itemBtnStyle)
             {
-                alignment = TextAnchor.MiddleCenter
+                alignment = TextAnchor.MiddleCenter,
+                padding = new RectOffset(8, 8, 4, 4)
             };
             _slotBtnSelectedStyle = new GUIStyle(_itemBtnSelectedStyle)
             {
-                alignment = TextAnchor.MiddleCenter
+                alignment = TextAnchor.MiddleCenter,
+                padding = new RectOffset(8, 8, 4, 4)
             };
+
+            _ghostBtnStyle = new GUIStyle(_slotBtnStyle)
+            {
+                fontSize = 12
+            };
+            _ghostBtnStyle.normal.background = _btnGhostTex;
+            _ghostBtnStyle.hover.background = _btnGhostHoverTex;
+            _ghostBtnStyle.normal.textColor = new Color(0.84f, 0.90f, 0.98f);
 
             _recruitBtnStyle = new GUIStyle(_slotBtnSelectedStyle)
             {
                 fontSize = 14
             };
             _recruitBtnStyle.normal.background = _btnRecruitTex;
-            _recruitBtnStyle.hover.background = _btnRecruitTex;
+            _recruitBtnStyle.hover.background = _btnRecruitHoverTex;
+            _recruitBtnStyle.active.background = _btnRecruitTex;
             _recruitBtnStyle.normal.textColor = Color.white;
+            _recruitBtnStyle.hover.textColor = Color.white;
 
             _textFieldStyle = new GUIStyle(GUI.skin.textField)
             {
                 font = _cjkFont,
                 fontSize = 13,
+                border = slice5,
                 alignment = TextAnchor.MiddleLeft,
-                padding = new RectOffset(6, 6, 4, 4)
+                padding = new RectOffset(8, 8, 4, 4)
             };
+            _textFieldStyle.normal.background = _inputBgTex;
+            _textFieldStyle.focused.background = _inputBgTex;
+            _textFieldStyle.hover.background = _inputBgTex;
+            _textFieldStyle.normal.textColor = Color.white;
+            _textFieldStyle.focused.textColor = Color.white;
 
             _stylesReady = true;
         }
@@ -940,8 +1093,8 @@ namespace EinsteinFreePickMod
 
             if (_collapsed)
             {
-                var miniRect = new Rect(_windowRect.x, _windowRect.y, 290f, 36f);
-                if (GUI.Button(miniRect, "★ 自由选干员 & 特质 [点击或按 F2 展开]", _recruitBtnStyle))
+                var miniRect = new Rect(_windowRect.x, _windowRect.y, 280f, 38f);
+                if (GUI.Button(miniRect, "⚡ 自由选干员 & 特质  [点击或 F2 展开]", _recruitBtnStyle))
                 {
                     _collapsed = false;
                 }
@@ -955,7 +1108,7 @@ namespace EinsteinFreePickMod
                 19050514,
                 _windowRect,
                 id => DrawWindowContents(reader, localSquad, offerGroup),
-                "★ 备战吧！爱因斯坦 — 自由选干员 & 特质  (单机/联机同步 | F2 折叠)",
+                "",
                 _windowStyle);
         }
 
@@ -964,17 +1117,31 @@ namespace EinsteinFreePickMod
             Entity localSquad,
             Entity offerGroup)
         {
+            // Custom polished title bar (draggable)
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("⚡ 备战吧！爱因斯坦  <color=#7DD3FC>自由选干员 & 特质</color>", _titleLabelStyle, GUILayout.Height(26f));
+            GUILayout.FlexibleSpace();
+            GUILayout.Label("<color=#94A3B8>单机 / 联机帧同步</color>", _subLabelStyle, GUILayout.Height(26f));
+            GUILayout.Space(8f);
+            if (GUILayout.Button("收起 (F2)", _ghostBtnStyle, GUILayout.Width(76f), GUILayout.Height(26f)))
+            {
+                _collapsed = true;
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(6f);
+
             if (!reader.Common_TryGetBuffer<RecruitmentOptionElement>(offerGroup, out var roOptions))
             {
-                GUI.DragWindow(new Rect(0f, 0f, 10000f, 26f));
+                GUI.DragWindow(new Rect(0f, 0f, 10000f, 36f));
                 return;
             }
 
             List<int> normalIndices = GetNormalOfferBufferIndices(roOptions);
             if (normalIndices.Count == 0)
             {
-                GUILayout.Label("当前无可用招募卡槽", _headerLabelStyle);
-                GUI.DragWindow(new Rect(0f, 0f, 10000f, 26f));
+                GUILayout.Label("当前无可用招募卡槽", _sectionTitleStyle);
+                GUI.DragWindow(new Rect(0f, 0f, 10000f, 36f));
                 return;
             }
 
@@ -986,16 +1153,16 @@ namespace EinsteinFreePickMod
             Entity currentHero = currentOpt.HeroPrefab;
             Entity currentTrait = currentOpt.DesiredFaction;
 
-            // Top row: Card slot selector + Collapse
+            // Card slot tabs
             GUILayout.BeginHorizontal();
-            GUILayout.Label("目标卡位:", _headerLabelStyle, GUILayout.Width(64f));
+            GUILayout.Label("编辑卡位", _subLabelStyle, GUILayout.Width(58f), GUILayout.Height(28f));
             for (int s = 0; s < normalIndices.Count; s++)
             {
                 var sOpt = roOptions[normalIndices[s]];
                 string heroShort = FindHeroName(sOpt.HeroPrefab);
-                string label = $"卡位{s + 1}: {heroShort}";
+                string label = $"卡位 {s + 1} · {heroShort}";
                 bool isSel = s == _selectedSlotOrdinal;
-                if (GUILayout.Button(label, isSel ? _slotBtnSelectedStyle : _slotBtnStyle, GUILayout.Height(26f)))
+                if (GUILayout.Button(label, isSel ? _slotBtnSelectedStyle : _slotBtnStyle, GUILayout.Height(28f)))
                 {
                     _selectedSlotOrdinal = s;
                     activeBufferIdx = normalIndices[s];
@@ -1004,31 +1171,37 @@ namespace EinsteinFreePickMod
                     currentTrait = currentOpt.DesiredFaction;
                 }
             }
-            if (GUILayout.Button("收起(F2)", _slotBtnStyle, GUILayout.Width(72f), GUILayout.Height(26f)))
-            {
-                _collapsed = true;
-            }
             GUILayout.EndHorizontal();
 
-            // Search filter row
+            GUILayout.Space(4f);
+
+            // Search + quick filter bar
             GUILayout.BeginHorizontal();
-            GUILayout.Label("快速筛选:", _subLabelStyle, GUILayout.Width(64f));
-            _searchText = GUILayout.TextField(_searchText ?? "", _textFieldStyle, GUILayout.Height(24f));
+            GUILayout.Label("快速搜索", _subLabelStyle, GUILayout.Width(58f), GUILayout.Height(26f));
+            _searchText = GUILayout.TextField(_searchText ?? "", _textFieldStyle, GUILayout.Height(26f));
             if (!string.IsNullOrEmpty(_searchText) &&
-                GUILayout.Button("清空", _slotBtnStyle, GUILayout.Width(48f), GUILayout.Height(24f)))
+                GUILayout.Button("清空", _ghostBtnStyle, GUILayout.Width(50f), GUILayout.Height(26f)))
             {
                 _searchText = "";
             }
+            GUILayout.Space(6f);
+            string filterModeText = _onlyNativeTraits ? "★ 仅看自带特质" : "查看全部特质";
+            if (GUILayout.Button(filterModeText, _onlyNativeTraits ? _slotBtnSelectedStyle : _ghostBtnStyle, GUILayout.Width(116f), GUILayout.Height(26f)))
+            {
+                _onlyNativeTraits = !_onlyNativeTraits;
+            }
             GUILayout.EndHorizontal();
+
+            GUILayout.Space(6f);
 
             string filter = (_searchText ?? "").Trim();
 
-            // Main two-column selector
+            // Main two-column area
             GUILayout.BeginHorizontal();
 
             // Left Column: All Operators
-            GUILayout.BeginVertical(_boxStyle, GUILayout.Width(295f), GUILayout.ExpandHeight(true));
-            GUILayout.Label($"1. 选择任意干员 (共 {_heroes.Count} 位)", _headerLabelStyle);
+            GUILayout.BeginVertical(_panelStyle, GUILayout.Width(310f), GUILayout.ExpandHeight(true));
+            GUILayout.Label($"1. 选择任意干员  <color=#94A3B8>(共 {_heroes.Count} 位)</color>", _sectionTitleStyle);
             _heroScroll = GUILayout.BeginScrollView(_heroScroll);
             HeroEntry activeHeroEntry = null;
             for (int i = 0; i < _heroes.Count; i++)
@@ -1044,11 +1217,12 @@ namespace EinsteinFreePickMod
 
                 bool selected = h.Prefab == currentHero;
                 string suffix = "";
-                if (_squadHeroPrefabs.Contains(h.Prefab)) suffix += " [已在队]";
-                if (!h.IsUnlocked) suffix += " [未解锁]";
+                if (_squadHeroPrefabs.Contains(h.Prefab)) suffix += " <color=#FBBF24>[已在队]</color>";
+                if (!h.IsUnlocked) suffix += " <color=#C4B5FD>[未解锁]</color>";
 
-                string btnText = (selected ? "▶ " : "   ") + h.Name + suffix;
-                if (GUILayout.Button(btnText, selected ? _itemBtnSelectedStyle : _itemBtnStyle, GUILayout.Height(28f)))
+                string prefix = selected ? "▶ " : "   ";
+                string btnText = prefix + h.Name + suffix;
+                if (GUILayout.Button(btnText, selected ? _itemBtnSelectedStyle : _itemBtnStyle, GUILayout.Height(30f)))
                 {
                     int traitIdx = -1;
                     if (currentTrait != Entity.Null && _traitToDetIdx.TryGetValue(currentTrait, out int curTIdx))
@@ -1065,14 +1239,15 @@ namespace EinsteinFreePickMod
             GUILayout.EndScrollView();
             GUILayout.EndVertical();
 
-            GUILayout.Space(6f);
+            GUILayout.Space(8f);
 
-            // Right Column: All Traits (native traits of active hero sorted first!)
-            GUILayout.BeginVertical(_boxStyle, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
-            GUILayout.Label($"2. 选择任意特质 (共 {_traits.Count} 种，★为干员自带)", _headerLabelStyle);
+            // Right Column: All Traits
+            GUILayout.BeginVertical(_panelStyle, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
+            GUILayout.Label($"2. 选择任意特质  <color=#94A3B8>(共 {_traits.Count} 种 · <color=#FFD166>★自带</color>优先)</color>", _sectionTitleStyle);
             _traitScroll = GUILayout.BeginScrollView(_traitScroll);
 
-            for (int pass = 0; pass < 2; pass++)
+            int maxPass = _onlyNativeTraits ? 1 : 2;
+            for (int pass = 0; pass < maxPass; pass++)
             {
                 for (int i = 0; i < _traits.Count; i++)
                 {
@@ -1089,12 +1264,13 @@ namespace EinsteinFreePickMod
                     }
 
                     bool selected = tr.FactionFamily == currentTrait;
-                    string tier = GetTraitTierLabel(reader, localSquad, tr.FactionFamily);
-                    string badge = isNative ? "★自带 " : "";
-                    string tierTag = string.IsNullOrEmpty(tier) ? "" : $" [{tier}]";
-                    string btnText = $"{(selected ? "▶ " : "   ")}{badge}{tr.Name}{tierTag}";
+                    string tier = GetTraitTierRichLabel(reader, localSquad, tr.FactionFamily);
+                    string badge = isNative ? "<color=#FFD166>★自带</color> " : "";
+                    string tierTag = string.IsNullOrEmpty(tier) ? "" : " " + tier;
+                    string prefix = selected ? "▶ " : "   ";
+                    string btnText = $"{prefix}{badge}{tr.Name}{tierTag}";
 
-                    if (GUILayout.Button(btnText, selected ? _itemBtnSelectedStyle : _itemBtnStyle, GUILayout.Height(28f)))
+                    if (GUILayout.Button(btnText, selected ? _itemBtnSelectedStyle : _itemBtnStyle, GUILayout.Height(30f)))
                     {
                         SubmitOfferModification(activeBufferIdx, -1, tr.DetIndex);
                     }
@@ -1106,17 +1282,23 @@ namespace EinsteinFreePickMod
 
             GUILayout.EndHorizontal();
 
-            // Footer summary + Instant Recruit button
-            GUILayout.Space(4f);
-            GUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+
+            // Footer summary card + Recruit CTA
+            GUILayout.BeginHorizontal(_footerBoxStyle);
             string chosenHeroName = FindHeroName(currentHero);
             string chosenTraitName = FindTraitName(currentTrait);
+            GUILayout.BeginVertical(GUILayout.ExpandWidth(true));
             GUILayout.Label(
-                $"当前卡位{_selectedSlotOrdinal + 1}: 【{chosenHeroName}】 + 【{chosenTraitName}】 (可点原版卡片或右侧招募)",
-                _subLabelStyle,
-                GUILayout.ExpandWidth(true));
+                $"卡位 {_selectedSlotOrdinal + 1} 当前搭配：<color=#FFE885><b>{chosenHeroName}</b></color>  +  <color=#7DD3FC><b>{chosenTraitName}</b></color>",
+                _summaryLabelStyle);
+            GUILayout.Label(
+                "<color=#94A3B8>提示：点击下方游戏原版卡牌可查看完整武器/技能详情，确认后点原版卡牌或右侧按钮即可招募</color>",
+                _subLabelStyle);
+            GUILayout.EndVertical();
 
-            if (GUILayout.Button($"✔ 立即招募卡位{_selectedSlotOrdinal + 1}", _recruitBtnStyle, GUILayout.Width(155f), GUILayout.Height(30f)))
+            GUILayout.Space(8f);
+            if (GUILayout.Button($"✔ 立即招募卡位 {_selectedSlotOrdinal + 1}", _recruitBtnStyle, GUILayout.Width(168f), GUILayout.Height(38f)))
             {
                 PresentationHelpers.SubmitInput(new SimPlayerInputRecruitment.SelectOffer
                 {
@@ -1126,7 +1308,7 @@ namespace EinsteinFreePickMod
             }
             GUILayout.EndHorizontal();
 
-            GUI.DragWindow(new Rect(0f, 0f, 10000f, 26f));
+            GUI.DragWindow(new Rect(0f, 0f, 10000f, 36f));
         }
 
         private string FindHeroName(Entity heroPrefab)
