@@ -1,0 +1,6 @@
+.DS_Store
+Thumbs.db
+*.user
+*.suo
+.vs/
+*.vanilla.bak
