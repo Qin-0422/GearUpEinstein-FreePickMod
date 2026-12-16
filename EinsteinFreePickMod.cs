@@ -530,6 +530,8 @@ namespace EinsteinFreePickMod
         private Texture2D _btnRecruitHoverTex;
         private Texture2D _btnGhostTex;
         private Texture2D _btnGhostHoverTex;
+        private UnityEngine.UI.Image _gameCursorImage;
+        private float _nextCursorSearch;
 
         private GUIStyle _windowStyle;
         private GUIStyle _panelStyle;
@@ -1098,6 +1100,7 @@ namespace EinsteinFreePickMod
                 {
                     _collapsed = false;
                 }
+                DrawPanelCursor(miniRect);
                 return;
             }
 
@@ -1107,9 +1110,57 @@ namespace EinsteinFreePickMod
             _windowRect = GUI.Window(
                 19050514,
                 _windowRect,
-                id => DrawWindowContents(reader, localSquad, offerGroup),
+                id =>
+                {
+                    DrawWindowContents(reader, localSquad, offerGroup);
+                    DrawPanelCursor(new Rect(0f, 0f, _windowRect.width, _windowRect.height));
+                },
                 "",
                 _windowStyle);
+        }
+
+        private void DrawPanelCursor(Rect bounds)
+        {
+            var current = Event.current;
+            if (current == null || current.type != EventType.Repaint || !bounds.Contains(current.mousePosition))
+                return;
+
+            if ((_gameCursorImage == null || !_gameCursorImage.isActiveAndEnabled) &&
+                Time.unscaledTime >= _nextCursorSearch)
+            {
+                _nextCursorSearch = Time.unscaledTime + 1f;
+                _gameCursorImage = null;
+                foreach (var image in UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.Image>())
+                {
+                    if (image.isActiveAndEnabled && image.sprite != null &&
+                        image.sprite.name.StartsWith("TEX_Cursor", StringComparison.Ordinal))
+                    {
+                        _gameCursorImage = image;
+                        break;
+                    }
+                }
+            }
+            if (_gameCursorImage == null || !_gameCursorImage.isActiveAndEnabled ||
+                _gameCursorImage.sprite == null)
+                return;
+
+            var sprite = _gameCursorImage.sprite;
+            var corners = new Vector3[4];
+            _gameCursorImage.rectTransform.GetWorldCorners(corners);
+            var canvas = _gameCursorImage.canvas;
+            Camera camera = canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay
+                ? canvas.worldCamera : null;
+            Vector2 bottomLeft = RectTransformUtility.WorldToScreenPoint(camera, corners[0]);
+            Vector2 topRight = RectTransformUtility.WorldToScreenPoint(camera, corners[2]);
+            float offsetX = _collapsed ? 0f : _windowRect.x;
+            float offsetY = _collapsed ? 0f : _windowRect.y;
+            var screenRect = new Rect(bottomLeft.x - offsetX, Screen.height - topRight.y - offsetY,
+                topRight.x - bottomLeft.x, topRight.y - bottomLeft.y);
+            var texRect = sprite.rect;
+            var texture = sprite.texture;
+            var uv = new Rect(texRect.x / texture.width, texRect.y / texture.height,
+                texRect.width / texture.width, texRect.height / texture.height);
+            GUI.DrawTextureWithTexCoords(screenRect, texture, uv);
         }
 
         private void DrawWindowContents(
